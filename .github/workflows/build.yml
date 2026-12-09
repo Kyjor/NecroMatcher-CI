@@ -281,7 +281,13 @@ jobs:
             set -- --output-exe battler_jc --project Battler --bundle Build --experimental --jl-option threads=4 --verbose Battler/src/juliac_entry.jl
           fi
           rm -rf Build
-          julia -e 'using JuliaC; JuliaC.main(ARGS)' -- "$@"
+          if [ "${{ inputs.trim }}" = "true" ]; then
+            # TrimBuild calls JuliaC compile/link/bundle, and on Windows links the console-hide constructor.
+            julia --project=TrimBuild -e 'using Pkg; Pkg.instantiate()'
+            julia --project=TrimBuild -e 'using TrimBuild; TrimBuild.main(ARGS)' -- "$@"
+          else
+            julia -e 'using JuliaC; JuliaC.main(ARGS)' -- "$@"
+          fi
           # Linked under another name: `Battler` is already the project directory in the repo root.
           if [ -f Build/bin/battler_jc.exe ]; then mv Build/bin/battler_jc.exe Build/bin/Battler.exe; else mv Build/bin/battler_jc Build/bin/Battler; fi
           ls Build/bin
