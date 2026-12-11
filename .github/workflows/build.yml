@@ -75,7 +75,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg
       - name: Ensure OpenSSL (and ffmpeg if needed) on macOS
-        if: matrix.os == 'macOS-latest'
+        if: matrix.os == 'macos-latest'
         env:
           NEED_FFMPEG: ${{ !inputs.trim && steps.bundle-cache.outputs.cache-hit != 'true' }}
         run: |
@@ -299,7 +299,7 @@ jobs:
           cp ./Battler/config.julgame ./Build/config.julgame
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             cp ./Battler/libsteam_api.so ./Build/bin/
-          elif [ "${{ matrix.os }}" = "macOS-latest" ]; then
+          elif [ "${{ matrix.os }}" = "macos-latest" ]; then
             cp ./Battler/libsteam_api.dylib ./Build/bin/
           elif [ "${{ matrix.os }}" = "windows-latest" ]; then
             cp ./Battler/steam_api64.dll ./Build/bin/
@@ -318,7 +318,7 @@ jobs:
             cp ./Battler/src/steam_appid.txt ./Build/bin/
           fi
       - name: Import Developer ID certificate (Mac)
-        if: matrix.os == 'macOS-latest'
+        if: matrix.os == 'macos-latest'
         shell: bash
         run: |
           echo "$MACOS_CERT_P12_B64" | base64 --decode > dev_id.p12
@@ -333,7 +333,7 @@ jobs:
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
 
       - name: Codesign and notarize (Mac)
-        if: matrix.os == 'macOS-latest'
+        if: matrix.os == 'macos-latest'
         shell: bash
         env:
           CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
