@@ -33,10 +33,10 @@ jobs:
           - version: '1.13.4'
             os: ubuntu-latest
             arch: x64
-          - version: '1.13.2'
+          - version: '1.13.4'
             os: macos-latest
             arch: aarch64
-          - version: '1.13.2'
+          - version: '1.13.4'
             os: windows-latest
             arch: x64
     steps:
@@ -264,8 +264,10 @@ jobs:
               if changed == text:
                   print("lazy jll already patched", path)
                   continue
-              path.chmod(stat.S_IRUSR | stat.S_IWUSR)
-              path.write_text(changed, encoding="utf-8")
+              if os.name == "nt":
+                  os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+              else:
+                  os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
               n += 1
               print("patched", path)
           print("lazy jll trim patches", n)
