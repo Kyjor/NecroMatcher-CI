@@ -241,6 +241,8 @@ jobs:
           # untyped, so juliac --trim refuses it. Same for __init__'s string(lazy_path).
           # FreeType pulls this in on Windows and macOS; PulseAudio/Readline do on Linux.
           if [ "${{ inputs.trim }}" = "true" ]; then
+            # Pkg marks package files read-only. On Windows that is an ACL Python's chmod cannot undo.
+            julia -e 'd = joinpath(DEPOT_PATH[1], "packages", "LazyJLLWrappers"); isdir(d) && for v in readdir(d; join=true); f = joinpath(v, "src", "GeneratorUtils.jl"); isfile(f) && chmod(f, 0o644); end'
             if command -v python3 >/dev/null 2>&1; then PYTHON=python3; else PYTHON=python; fi
             "$PYTHON" - <<'PY'
           import pathlib, stat
@@ -264,10 +266,8 @@ jobs:
               if changed == text:
                   print("lazy jll already patched", path)
                   continue
-              if os.name == "nt":
-                  os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
-              else:
-                  os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+              path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+              path.write_text(changed, encoding="utf-8")
               n += 1
               print("patched", path)
           print("lazy jll trim patches", n)

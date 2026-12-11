@@ -32,7 +32,11 @@ install_steamcmd() {
       ;;
     MINGW*|MSYS*|CYGWIN*)
       curl -fsSL -o "$dir/steamcmd.zip" https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip
-      unzip -q -o "$dir/steamcmd.zip" -d "$dir"
+      if command -v unzip >/dev/null 2>&1; then
+        unzip -q -o "$dir/steamcmd.zip" -d "$dir"
+      else
+        powershell.exe -NoProfile -Command "Expand-Archive -Force -LiteralPath '$(cygpath -w "$dir/steamcmd.zip")' -DestinationPath '$(cygpath -w "$dir")'"
+      fi
       STEAMCMD=("$dir/steamcmd.exe")
       ;;
     *)
