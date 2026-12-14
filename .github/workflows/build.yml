@@ -10,15 +10,15 @@ on:
       trim:
         description: juliac --trim=safe against the trim branches
         type: boolean
-        default: false
+        default: true
       gmtk_ref:
         description: gmtk-2024 branch to build
         type: string
-        default: speed-up-sysimage
+        default: develop
       julgame_rev:
         description: JulGame.jl branch to build
         type: string
-        default: develop
+        default: trim-support
 
 jobs:
   test:
@@ -409,6 +409,36 @@ jobs:
           export STEAM_LOCAL_PATH="$local_path"
           export STEAM_DEPOT_PATH="$depot_path"
           bash necromatcher-ci/scripts/steam_pipe.sh upload
+      - name: Upload build to itch.io
+        if: ${{ !inputs.demo && (github.ref_name == 'main' || (inputs.trim && github.ref_name == 'trim')) }}
+        shell: bash
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+          ITCH_TARGET: kyjor/necro-matcher
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Windows)
+              julia -e 'include("Battler/tools/flatten_depot_tree.jl"); flatten_depot_tree!("Build")'
+              export ITCH_CHANNEL=windows
+              export ITCH_CONTENT="$PWD/Build"
+              ;;
+            macOS)
+              test -d Battler.app
+              export ITCH_CHANNEL=osx
+              export ITCH_CONTENT="$PWD/Battler.app"
+              ;;
+            Linux)
+              julia -e 'include("Battler/tools/flatten_depot_tree.jl"); flatten_depot_tree!("Build")'
+              export ITCH_CHANNEL=linux
+              export ITCH_CONTENT="$PWD/Build"
+              ;;
+            *)
+              echo "unsupported runner $RUNNER_OS" >&2
+              exit 1
+              ;;
+          esac
+          bash necromatcher-ci/scripts/butler_push.sh
       - name: Upload depot manifest id
         if: github.ref_name == 'main' || (inputs.trim && github.ref_name == 'trim')
         uses: actions/upload-artifact@v4

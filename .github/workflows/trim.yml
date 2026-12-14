@@ -10,7 +10,7 @@ jobs:
     with:
       demo: false
       trim: true
-      gmtk_ref: battler-trim
+      gmtk_ref: develop
       julgame_rev: trim-support
     secrets: inherit
 
@@ -20,6 +20,6 @@ jobs:
     with:
       demo: true
       trim: true
-      gmtk_ref: battler-trim
+      gmtk_ref: develop
       julgame_rev: trim-support
     secrets: inherit
