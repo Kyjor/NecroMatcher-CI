@@ -7,6 +7,18 @@ on:
         description: Build the demo variant (NECRO_DEMO baked into the app)
         type: boolean
         default: false
+      trim:
+        description: juliac --trim=safe against the trim branches
+        type: boolean
+        default: true
+      gmtk_ref:
+        description: gmtk-2024 branch to build
+        type: string
+        default: develop
+      julgame_rev:
+        description: JulGame.jl branch to build
+        type: string
+        default: trim-support
 
 jobs:
   test:
@@ -18,82 +30,68 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: '1.13'
+          - version: '1.13.4'
             os: ubuntu-latest
             arch: x64
-          - version: '1.13'
+          - version: '1.13.4'
             os: macos-latest
             arch: aarch64
-          - version: '1.13'
+          - version: '1.13.4'
             os: windows-latest
             arch: x64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
         with:
           ssh-key: ${{ secrets.PRIVATE_SSH_KEY }}
           repository: Kyjor/gmtk-2024
-          fetch-depth: 0
+          ref: ${{ inputs.gmtk_ref }}
+          fetch-depth: 1
+      - name: Mark JulGame as a trim build
+        if: inputs.trim
+        working-directory: ./Battler
+        run: printf '[JulGame]\ntrim = true\n' > LocalPreferences.toml
+      - name: Restore release asset bundle
+        if: ${{ !inputs.trim }}
+        id: bundle-cache
+        uses: actions/cache@v4
+        with:
+          path: Battler/release-bundle
+          key: release-bundle-${{ runner.os }}-${{ hashFiles('Battler/assets/**', 'Battler/tools/prepare-release-bundle.mjs', 'Battler/tools/lib/**') }}
       - name: Setup Node
+        if: ${{ !inputs.trim && steps.bundle-cache.outputs.cache-hit != 'true' }}
         uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: Battler/package-lock.json
       - name: Install Node Dependencies
+        if: ${{ !inputs.trim && steps.bundle-cache.outputs.cache-hit != 'true' }}
         working-directory: ./Battler
         run: npm ci
-      - name: Setup Ubuntu Display (if applicable)
-        if: matrix.os == 'ubuntu-latest'
+      - name: Install ffmpeg on Ubuntu
+        if: ${{ matrix.os == 'ubuntu-latest' && !inputs.trim && steps.bundle-cache.outputs.cache-hit != 'true' }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libgl1-mesa-dri libglu1-mesa ffmpeg
-          # GHA has no GPU; GLX + mesa llvmpipe lets SDL_RENDERER_ACCELERATED succeed.
-          Xvfb :99 -screen 0 1280x720x24 +extension GLX &
-          echo "DISPLAY=:99" >> "$GITHUB_ENV"
-          echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
-          echo "SDL_VIDEODRIVER=x11" >> "$GITHUB_ENV"
-          echo "SDL_AUDIODRIVER=dummy" >> "$GITHUB_ENV"
-      - name: Install PulseAudio on Ubuntu
-        if: matrix.os == 'ubuntu-latest'
+          sudo apt-get install -y ffmpeg
+      - name: Ensure OpenSSL (and ffmpeg if needed) on macOS
+        if: matrix.os == 'macos-latest'
+        env:
+          NEED_FFMPEG: ${{ !inputs.trim && steps.bundle-cache.outputs.cache-hit != 'true' }}
         run: |
-          sudo apt-get install -y pulseaudio
-          pulseaudio --check || pulseaudio --start
-          pactl load-module module-null-sink sink_name=vspeaker sink_properties=device.description=virtual_speaker
-          pactl load-module module-remap-source master=vspeaker.monitor source_name=vmic source_properties=device.description=virtual_mic
-      - name: Install BlackHole and ffmpeg on macOS
-        if: matrix.os == 'macOS-latest'
-        run: |
-          brew install blackhole-2ch ffmpeg openssl@3
-      - name: Install Scream on Windows
-        if: matrix.os == 'windows-latest'
-        shell: powershell
-        run: |
-          Invoke-WebRequest https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip -OutFile Scream4.0.zip
-          Expand-Archive -Path Scream4.0.zip -DestinationPath Scream
-          openssl req -batch -verbose -x509 -newkey rsa -keyout ScreamCertificate.pvk -out ScreamCertificate.cer -nodes -extensions v3_req
-          openssl pkcs12 -export -nodes -in ScreamCertificate.cer -inkey ScreamCertificate.pvk -out ScreamCertificate.pfx -passout pass:
+          pkgs=()
+          [ -x "$(brew --prefix openssl@3 2>/dev/null)/bin/openssl" ] || pkgs+=(openssl@3)
+          if [ "$NEED_FFMPEG" = "true" ] && ! command -v ffmpeg >/dev/null 2>&1; then
+            pkgs+=(ffmpeg)
+          fi
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install "${pkgs[@]}"
+          fi
       - name: Setup MSVC Dev Cmd
         if: matrix.os == 'windows-latest'
         uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Sign and Install Scream Driver on Windows
-        if: matrix.os == 'windows-latest'
-        shell: powershell
-        run: |
-          signtool sign /v /fd SHA256 /f ScreamCertificate.pfx Scream\Install\driver\x64\Scream.cat
-          Import-Certificate -FilePath ScreamCertificate.cer -CertStoreLocation Cert:\LocalMachine\root
-          Import-Certificate -FilePath ScreamCertificate.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
-          Scream\Install\helpers\devcon-x64.exe install Scream\Install\driver\x64\Scream.inf *Scream
-        timeout-minutes: 5
-
-      - name: Start Windows Audio Service
-        if: matrix.os == 'windows-latest'
-        run: net start audiosrv
-        shell: powershell
-        continue-on-error: true
       - name: Install ffmpeg on Windows
-        if: matrix.os == 'windows-latest'
+        if: ${{ matrix.os == 'windows-latest' && !inputs.trim && steps.bundle-cache.outputs.cache-hit != 'true' }}
         run: choco install ffmpeg -y --no-progress
         shell: powershell
 
@@ -102,13 +100,25 @@ jobs:
         with:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
-      - uses: julia-actions/cache@v2
-      - name: Add JulGame.jl Dependency
-        working-directory: ./Battler
-        run: julia -e 'using Pkg; Pkg.activate("."); Pkg.add(PackageSpec(url="https://github.com/Kyjor/JulGame.jl", rev="develop")); Pkg.add(PackageSpec(url="https://github.com/Kyjor/PackageCompiler.jl", rev="master"))'
-      - name: Build Julia Package
-        working-directory: ./Battler
-        run: julia -e 'using Pkg; Pkg.activate("."); Pkg.build()'
+      - name: Resolve JulGame commit SHA
+        id: julgame-sha
+        shell: bash
+        run: |
+          SHA=$(git ls-remote https://github.com/Kyjor/JulGame.jl.git "${{ inputs.julgame_rev }}" | head -n1 | cut -f1)
+          if [ -z "$SHA" ]; then
+            SHA="${{ inputs.julgame_rev }}"
+          fi
+          echo "Resolved JulGame (${{ inputs.julgame_rev }}) -> $SHA"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+      - name: Cache Julia depot and resolved environment
+        id: julia-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.julia
+          key: julia-env-v1-${{ runner.os }}-${{ matrix.version }}-${{ inputs.trim }}-${{ hashFiles('Battler/Project.toml', 'Battler/Manifest.toml') }}-${{ steps.julgame-sha.outputs.sha }}
+          restore-keys: |
+            julia-env-v1-${{ runner.os }}-${{ matrix.version }}-${{ inputs.trim }}-${{ hashFiles('Battler/Project.toml', 'Battler/Manifest.toml') }}-
+            julia-env-v1-${{ runner.os }}-${{ matrix.version }}-${{ inputs.trim }}-
       - name: Add swap on Ubuntu (sysimage build can exceed RAM)
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -118,47 +128,197 @@ jobs:
           sudo mkswap /mnt/swapfile
           sudo swapon /mnt/swapfile
           free -h
-      - name: Run Tests and Build
-        working-directory: ./Battler
+      - name: Stage raw assets for trim build
+        if: inputs.trim
+        shell: bash
+        run: |
+          rm -rf Battler/release-bundle
+          mkdir -p Battler/release-bundle
+          cp -r Battler/assets Battler/release-bundle/assets
+      - name: Prepare release asset bundle
+        if: ${{ !inputs.trim && steps.bundle-cache.outputs.cache-hit != 'true' }}
+        run: npm --prefix Battler run prepare:release-bundle
+      - name: Setup Julia packages and build with JuliaC
+        shell: bash
         env:
-          SHOULD_BUILD: true
+          PackageCompiling: "true"
+          SKIP_PRECOMPILE: "false"
           NECRO_DEMO: ${{ inputs.demo }}
           JULIA_IMAGE_THREADS: 4
-        run: julia -e 'using Pkg; Pkg.activate("."); Pkg.test()'
-        #continue-on-error: ${{ matrix.os == 'macOS-latest' }}
-      - name: Copy Config File to Build (Linux)
-        if: matrix.os == 'ubuntu-latest'
-        run: cp ./Battler/config.julgame ./Build
-      - name: Copy Config File to Build (Mac)
-        if: matrix.os == 'macOS-latest'
-        run: cp ./Battler/config.julgame ./Build
-      - name: Copy Config File to Build (Windows)
-        if: matrix.os == 'windows-latest'
-        run: copy Battler\config.julgame Build\config.julgame
-      - name: Copy libsteam_api.so to Build/bin (Linux)
-        if: matrix.os == 'ubuntu-latest'
-        run: cp ./Battler/libsteam_api.so ./Build/bin/
-      - name: Copy steam_appid.txt to Build/bin (Linux)
-        if: matrix.os == 'ubuntu-latest'
-        run: cp ./Battler/src/steam_appid.txt ./Build/bin/
-      - name: Copy libsteam_api.dylib to Build/bin (Mac)
-        if: matrix.os == 'macOS-latest'
-        run: cp ./Battler/libsteam_api.dylib ./Build/bin/
-      - name: Copy steam_appid.txt to Build/bin (Mac)
-        if: matrix.os == 'macOS-latest'
-        run: cp ./Battler/src/steam_appid.txt ./Build/bin/
-      - name: Copy steam_api64.dll to Build/bin (Windows)
-        if: matrix.os == 'windows-latest'
-        run: copy Battler\steam_api64.dll Build\bin\steam_api64.dll
-      - name: Copy steam_appid.txt to Build/bin (Windows)
-        if: matrix.os == 'windows-latest'
-        run: copy Battler\src\steam_appid.txt Build\bin\steam_appid.txt
-      - name: Use demo steam_appid.txt
-        if: inputs.demo
+          JULIA_NUM_PRECOMPILE_TASKS: 4
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.trim }}" = "true" ]; then
+            export ALWAYS_PRECOMPILE=false
+          fi
+          if [ "${{ steps.julia-cache.outputs.cache-hit }}" = "true" ] && [ -f "$HOME/.julia/battler-env/Manifest.toml" ]; then
+            echo "Restoring cached Battler Project.toml and Manifest.toml"
+            cp "$HOME/.julia/battler-env/Project.toml" Battler/Project.toml
+            cp "$HOME/.julia/battler-env/Manifest.toml" Battler/Manifest.toml
+          else
+            # Spreadsheet sync is dev only. HTTP cannot be compiled by juliac --trim.
+            # Those deps are already gone from the committed Project.toml. `Pkg.rm` throws if a name is absent.
+            if [ "${{ inputs.trim }}" = "true" ]; then
+              JULIA_PKG_PRECOMPILE_AUTO=0 julia -e '
+                using Pkg
+                Pkg.add("JuliaC")
+                Pkg.activate("Battler")
+                Pkg.add(PackageSpec(url="https://github.com/Kyjor/JulGame.jl", rev="${{ steps.julgame-sha.outputs.sha }}"))
+                drop = filter(name -> haskey(Pkg.project().dependencies, name), ["GameDataManager", "XLSX", "JSON", "HTTP"])
+                isempty(drop) || Pkg.rm(drop)
+                Pkg.instantiate()
+              '
+              # Linux JLL __init__ does joinpath(dir, parts...), and that splat is not trimmable.
+              # Patch before precompilation so JLLs are not compiled twice.
+              if [ "$(uname -s)" = "Linux" ]; then
+                python3 - <<'PY'
+          import os, re, stat
+          root = os.path.expanduser("~/.julia/packages")
+          assign = re.compile(r"global (\w+) = normpath\(joinpath\(artifact_dir, (\w+)\.\.\.\)\)")
+          const_re = re.compile(r"const (\w+) = \[([^\]]*)\]")
+          nfiles = 0
+          for dirpath, _, files in os.walk(root):
+              for fn in files:
+                  if not fn.endswith("-linux-gnu.jl"):
+                      continue
+                  path = os.path.join(dirpath, fn)
+                  text = open(path, encoding="utf-8").read()
+                  if "splitpath..." not in text or "_trim_artifact_dir" in text:
+                      continue
+                  counts = {}
+                  for m in const_re.finditer(text):
+                      counts[m.group(1)] = len(re.findall(r'"[^"]*"', m.group(2)))
+                  text, nart = re.subn(
+                      r'global artifact_dir = (abspath\(artifact"[^"]+"\))',
+                      r'_trim_artifact_dir = \1\n    global artifact_dir = _trim_artifact_dir',
+                      text,
+                  )
+                  if nart == 0:
+                      print("no artifact_dir local", path)
+                      continue
+                  names = []
+                  def repl(m, names=names, counts=counts):
+                      name, parts = m.group(1), m.group(2)
+                      n = counts.get(parts, 0)
+                      if n < 1:
+                          return m.group(0)
+                      expr = "_trim_artifact_dir"
+                      for i in range(1, n + 1):
+                          expr = f"joinpath({expr}, {parts}[{i}])"
+                      names.append(name)
+                      return f"_trim_{name} = normpath({expr})\n    global {name} = _trim_{name}"
+                  new = assign.sub(repl, text)
+                  for name in names:
+                      new = new.replace(f"dlopen({name})", f"dlopen(_trim_{name})")
+                      new = new.replace(f"dirname({name})", f"dirname(_trim_{name})")
+                  if new == text:
+                      continue
+                  os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+                  open(path, "w", encoding="utf-8").write(new)
+                  nfiles += 1
+                  print("patched", path)
+          print("jll trim patches", nfiles)
+          PY
+              fi
+            else
+              JULIA_PKG_PRECOMPILE_AUTO=0 julia -e '
+                using Pkg
+                Pkg.add("JuliaC")
+                Pkg.activate("Battler")
+                Pkg.add(PackageSpec(url="https://github.com/Kyjor/JulGame.jl", rev="${{ steps.julgame-sha.outputs.sha }}"))
+                drop = filter(name -> haskey(Pkg.project().dependencies, name), ["GameDataManager", "XLSX", "JSON"])
+                isempty(drop) || Pkg.rm(drop)
+                Pkg.instantiate()
+              '
+            fi
+            mkdir -p "$HOME/.julia/battler-env"
+            cp Battler/Project.toml "$HOME/.julia/battler-env/Project.toml"
+            cp Battler/Manifest.toml "$HOME/.julia/battler-env/Manifest.toml"
+          fi
+          # Always recompile Battler itself so NECRO_DEMO and latest Battler assets/code are baked fresh.
+          rm -rf "$HOME"/.julia/compiled/*/Battler
+          # LazyJLLWrappers eager_mode() calls dlopen(::LazyLibrary). That path field is
+          # untyped, so juliac --trim refuses it. Same for __init__'s string(lazy_path).
+          # FreeType pulls this in on Windows and macOS; PulseAudio/Readline do on Linux.
+          if [ "${{ inputs.trim }}" = "true" ]; then
+            # Pkg marks package files read-only. On Windows that is an ACL Python's chmod cannot undo.
+            julia -e 'd = joinpath(DEPOT_PATH[1], "packages", "LazyJLLWrappers"); isdir(d) && for v in readdir(d; join=true); f = joinpath(v, "src", "GeneratorUtils.jl"); isfile(f) && chmod(f, 0o644); end'
+            if command -v python3 >/dev/null 2>&1; then PYTHON=python3; else PYTHON=python; fi
+            "$PYTHON" - <<'PY'
+          import pathlib, stat
+          root = pathlib.Path.home() / ".julia" / "packages" / "LazyJLLWrappers"
+          old_dlopen = "push!(statements, :(dlopen($(use_lazy_libraries() ? var_name : path_var_name))))"
+          new_dlopen = """push!(statements, :(dlopen($(path_var_name))))
+                  cb = get(lib, "on_load_callback", nothing)
+                  if cb !== nothing
+                      push!(statements, :($(Symbol(cb))()))
+                  end"""
+          old_string = "push!(jb.init_blocks, :(global $(path_var_name) = string($(lazy_path_var_name))))"
+          new_string = 'push!(jb.init_blocks, :(global $(path_var_name) = joinpath(artifact_path($(treehash)), $(product["path"]))))'
+          n = 0
+          for path in root.glob("*/src/GeneratorUtils.jl"):
+              text = path.read_text(encoding="utf-8")
+              changed = text
+              if old_dlopen in changed:
+                  changed = changed.replace(old_dlopen, new_dlopen, 1)
+              if old_string in changed:
+                  changed = changed.replace(old_string, new_string, 1)
+              if changed == text:
+                  print("lazy jll already patched", path)
+                  continue
+              path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+              path.write_text(changed, encoding="utf-8")
+              n += 1
+              print("patched", path)
+          print("lazy jll trim patches", n)
+          PY
+            rm -rf "$HOME"/.julia/compiled/*/LazyJLLWrappers
+            if [ -d "$HOME/.julia/compiled" ]; then
+              find "$HOME/.julia/compiled" -mindepth 2 -maxdepth 2 -type d -name '*_jll' -exec rm -rf {} +
+            fi
+          fi
+          if [ "${{ inputs.trim }}" = "true" ]; then
+            set -- --output-exe battler_jc --project Battler --bundle Build --experimental --trim=safe --jl-option threads=4 --verbose Battler/src/juliac_entry.jl
+          else
+            set -- --output-exe battler_jc --project Battler --bundle Build --experimental --jl-option threads=4 --verbose Battler/src/juliac_entry.jl
+          fi
+          rm -rf Build
+          if [ "${{ inputs.trim }}" = "true" ]; then
+            # TrimBuild calls JuliaC compile/link/bundle, and on Windows links the console-hide constructor.
+            julia --project=TrimBuild -e 'using Pkg; Pkg.instantiate()'
+            julia --project=TrimBuild -e 'using TrimBuild; TrimBuild.main(ARGS)' -- "$@"
+          else
+            julia -e 'using JuliaC; JuliaC.main(ARGS)' -- "$@"
+          fi
+          # Linked under another name: `Battler` is already the project directory in the repo root.
+          if [ -f Build/bin/battler_jc.exe ]; then mv Build/bin/battler_jc.exe Build/bin/Battler.exe; else mv Build/bin/battler_jc Build/bin/Battler; fi
+          ls Build/bin
+      - name: Copy config and Steam files to Build
         shell: bash
-        run: printf '4623610' > ./Build/bin/steam_appid.txt
+        run: |
+          cp ./Battler/config.julgame ./Build/config.julgame
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            cp ./Battler/libsteam_api.so ./Build/bin/
+          elif [ "${{ matrix.os }}" = "macos-latest" ]; then
+            cp ./Battler/libsteam_api.dylib ./Build/bin/
+          elif [ "${{ matrix.os }}" = "windows-latest" ]; then
+            cp ./Battler/steam_api64.dll ./Build/bin/
+            # Analytics posts through libcurl. The trimmed exe does not ship Julia's Downloads JLL,
+            # so copy the DLLs that sit next to julia.exe.
+            JULIA_BIN="$(cygpath -u "$(dirname "$(command -v julia)")")"
+            for dll in libcurl-4.dll libcurl.dll libssh2.dll zlib.dll libz.dll nghttp2.dll libssl-3-x64.dll libcrypto-3-x64.dll; do
+              if [ -f "$JULIA_BIN/$dll" ]; then
+                cp "$JULIA_BIN/$dll" ./Build/bin/
+              fi
+            done
+          fi
+          if [ "${{ inputs.demo }}" = "true" ]; then
+            printf '4623610' > ./Build/bin/steam_appid.txt
+          else
+            cp ./Battler/src/steam_appid.txt ./Build/bin/
+          fi
       - name: Import Developer ID certificate (Mac)
-        if: matrix.os == 'macOS-latest'
+        if: matrix.os == 'macos-latest'
         shell: bash
         run: |
           echo "$MACOS_CERT_P12_B64" | base64 --decode > dev_id.p12
@@ -173,7 +333,7 @@ jobs:
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
 
       - name: Codesign and notarize (Mac)
-        if: matrix.os == 'macOS-latest'
+        if: matrix.os == 'macos-latest'
         shell: bash
         env:
           CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
@@ -195,66 +355,122 @@ jobs:
           xcrun stapler staple Battler.app
           /usr/bin/ditto -c -k --keepParent Battler.app Battler.app.zip
 
-      - name: Encrypt artifact (Linux)
-        if: matrix.os == 'ubuntu-latest' && github.ref_name == 'main'
+      - name: Checkout Steam upload script
+        if: github.ref_name == 'main' || (inputs.trim && github.ref_name == 'trim')
+        uses: actions/checkout@v4
+        with:
+          path: necromatcher-ci
+          sparse-checkout: scripts
+          sparse-checkout-cone-mode: true
+      - name: Upload depot to Steam
+        if: github.ref_name == 'main' || (inputs.trim && github.ref_name == 'trim')
         shell: bash
         env:
-          ARTIFACT_ENCRYPTION_KEY: ${{ secrets.ARTIFACT_ENCRYPTION_KEY }}
+          STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
+          STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
+          STEAM_APP_ID: ${{ inputs.demo && '4623610' || '1410040' }}
+          STEAM_BUILD_DESC: ${{ inputs.trim && (inputs.demo && 'trimmed demo' || 'trimmed') || 'v0.1.0' }}
         run: |
           set -euo pipefail
-          test -n "$ARTIFACT_ENCRYPTION_KEY"
-          mkdir -p EncryptedArtifact
-          tar -C Build -czf - . | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 600000 -out EncryptedArtifact/payload.enc -pass env:ARTIFACT_ENCRYPTION_KEY
-      - name: Upload Artifact (Linux)
-        if: matrix.os == 'ubuntu-latest' && github.ref_name == 'main'
-        uses: actions/upload-artifact@v4
-        with:
-            name: ${{ env.ARTIFACT_PREFIX }}-Linux
-            path: EncryptedArtifact/payload.enc
-            retention-days: 1
-            compression-level: 0
-      - name: Package Mac artifact
-        if: matrix.os == 'macOS-latest' && github.ref_name == 'main'
-        run: |
-          mkdir -p MacArtifact
-          # ditto zip keeps Julia dylib symlinks. upload-artifact of the .app
-          # folder follows them and ships two copies of libjulia-internal.
-          cp -f Battler.app.zip MacArtifact/Battler.app.zip
-      - name: Encrypt artifact (Mac)
-        if: matrix.os == 'macOS-latest' && github.ref_name == 'main'
+          case "$RUNNER_OS" in
+            Windows)
+              plat=windows
+              depot=$((STEAM_APP_ID + 1))
+              julia -e 'include("Battler/tools/flatten_depot_tree.jl"); flatten_depot_tree!("Build")'
+              root="$PWD/Build"
+              local_path='*'
+              depot_path='.'
+              ;;
+            macOS)
+              plat=macos
+              depot=$((STEAM_APP_ID + 2))
+              test -d Battler.app
+              root="$PWD"
+              local_path='Battler.app/*'
+              depot_path='Battler.app'
+              ;;
+            Linux)
+              plat=linux
+              depot=$((STEAM_APP_ID + 3))
+              julia -e 'include("Battler/tools/flatten_depot_tree.jl"); flatten_depot_tree!("Build")'
+              root="$PWD/Build"
+              local_path='*'
+              depot_path='.'
+              ;;
+            *)
+              echo "unsupported runner $RUNNER_OS" >&2
+              exit 1
+              ;;
+          esac
+          echo "plat=$plat" >> "$GITHUB_ENV"
+          export STEAM_BUILD_DESC="${STEAM_BUILD_DESC} ${plat}"
+          export STEAM_DEPOT_ID="$depot"
+          export STEAM_CONTENT_ROOT="$root"
+          export STEAM_LOCAL_PATH="$local_path"
+          export STEAM_DEPOT_PATH="$depot_path"
+          bash necromatcher-ci/scripts/steam_pipe.sh upload
+      - name: Upload build to itch.io
+        if: ${{ !inputs.demo && (github.ref_name == 'main' || (inputs.trim && github.ref_name == 'trim')) }}
         shell: bash
         env:
-          ARTIFACT_ENCRYPTION_KEY: ${{ secrets.ARTIFACT_ENCRYPTION_KEY }}
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+          ITCH_TARGET: kyjor/necro-matcher
         run: |
           set -euo pipefail
-          test -n "$ARTIFACT_ENCRYPTION_KEY"
-          # macos-latest openssl is LibreSSL, which does not support -pbkdf2.
-          OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
-          mkdir -p EncryptedArtifact
-          tar -C MacArtifact -czf - . | "$OPENSSL" enc -aes-256-cbc -salt -pbkdf2 -iter 600000 -out EncryptedArtifact/payload.enc -pass env:ARTIFACT_ENCRYPTION_KEY
-      - name: Upload Artifact (Mac)
-        if: matrix.os == 'macOS-latest' && github.ref_name == 'main'
+          case "$RUNNER_OS" in
+            Windows)
+              julia -e 'include("Battler/tools/flatten_depot_tree.jl"); flatten_depot_tree!("Build")'
+              export ITCH_CHANNEL=windows
+              export ITCH_CONTENT="$PWD/Build"
+              ;;
+            macOS)
+              test -d Battler.app
+              export ITCH_CHANNEL=osx
+              export ITCH_CONTENT="$PWD/Battler.app"
+              ;;
+            Linux)
+              julia -e 'include("Battler/tools/flatten_depot_tree.jl"); flatten_depot_tree!("Build")'
+              export ITCH_CHANNEL=linux
+              export ITCH_CONTENT="$PWD/Build"
+              ;;
+            *)
+              echo "unsupported runner $RUNNER_OS" >&2
+              exit 1
+              ;;
+          esac
+          bash necromatcher-ci/scripts/butler_push.sh
+      - name: Upload depot manifest id
+        if: github.ref_name == 'main' || (inputs.trim && github.ref_name == 'trim')
         uses: actions/upload-artifact@v4
         with:
-            name: ${{ env.ARTIFACT_PREFIX }}-Mac
-            path: EncryptedArtifact/payload.enc
-            retention-days: 1
-            compression-level: 0
-      - name: Encrypt artifact (Windows)
-        if: matrix.os == 'windows-latest' && github.ref_name == 'main'
-        shell: bash
+          name: steam-manifest-${{ inputs.demo && 'demo' || 'full' }}-${{ env.plat }}
+          path: steam-manifest/manifest.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish ${{ inputs.demo && 'demo' || 'full' }} Steam build
+    needs: test
+    if: needs.test.result == 'success' && (github.ref_name == 'main' || (inputs.trim && github.ref_name == 'trim'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Steam upload script
+        uses: actions/checkout@v4
+        with:
+          path: necromatcher-ci
+          sparse-checkout: scripts
+          sparse-checkout-cone-mode: true
+      - name: Download depot manifest ids
+        uses: actions/download-artifact@v4
+        with:
+          pattern: steam-manifest-${{ inputs.demo && 'demo' || 'full' }}-*
+          path: manifests
+      - name: Publish Steam build
         env:
-          ARTIFACT_ENCRYPTION_KEY: ${{ secrets.ARTIFACT_ENCRYPTION_KEY }}
-        run: |
-          set -euo pipefail
-          test -n "$ARTIFACT_ENCRYPTION_KEY"
-          mkdir -p EncryptedArtifact
-          tar -C Build -czf - . | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 600000 -out EncryptedArtifact/payload.enc -pass env:ARTIFACT_ENCRYPTION_KEY
-      - name: Upload Artifact (Windows)
-        if: matrix.os == 'windows-latest' && github.ref_name == 'main'
-        uses: actions/upload-artifact@v4
-        with:
-            name: ${{ env.ARTIFACT_PREFIX }}-Windows
-            path: EncryptedArtifact/payload.enc
-            retention-days: 1
-            compression-level: 0
+          STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
+          STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
+          STEAM_APP_ID: ${{ inputs.demo && '4623610' || '1410040' }}
+          STEAM_BRANCH: ${{ inputs.trim && 'trimmed' || 'testing' }}
+          STEAM_BUILD_DESC: ${{ inputs.trim && (inputs.demo && 'trimmed demo' || 'trimmed') || 'v0.1.0' }}
+          STEAM_MANIFESTS_DIR: manifests
+        run: bash necromatcher-ci/scripts/steam_pipe.sh publish

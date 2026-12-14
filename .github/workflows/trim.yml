@@ -4,11 +4,22 @@ on:
   workflow_dispatch:
 
 jobs:
-  only-trim-branch:
-    runs-on: ubuntu-latest
-    steps:
-      - name: This workflow runs from the trim branch
-        run: |
-          echo "Select the trim branch. That run builds gmtk battler-trim and JulGame trim-support with juliac --trim=safe and uploads to the Steam branch trimmed."
-          echo "Running it from main does not build or upload."
-          exit 1
+  build:
+    name: Trim
+    uses: ./.github/workflows/build.yml
+    with:
+      demo: false
+      trim: true
+      gmtk_ref: develop
+      julgame_rev: trim-support
+    secrets: inherit
+
+  build-demo:
+    name: Trim demo
+    uses: ./.github/workflows/build.yml
+    with:
+      demo: true
+      trim: true
+      gmtk_ref: develop
+      julgame_rev: trim-support
+    secrets: inherit
