@@ -11,7 +11,7 @@ jobs:
       demo: false
       trim: true
       gmtk_ref: develop
-      julgame_rev: trim-support
+      julgame_rev: develop
     secrets: inherit
 
   build-demo:
@@ -21,5 +21,5 @@ jobs:
       demo: true
       trim: true
       gmtk_ref: develop
-      julgame_rev: trim-support
+      julgame_rev: develop
     secrets: inherit

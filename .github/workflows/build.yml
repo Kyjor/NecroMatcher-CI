@@ -18,7 +18,7 @@ on:
       julgame_rev:
         description: JulGame.jl branch to build
         type: string
-        default: trim-support
+        default: develop
 
 jobs:
   test:
